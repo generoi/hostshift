@@ -485,6 +485,35 @@ carries `HOSTSHIFT_ARGS=--slug wt-a` and nothing more: the file is mounted into
 the container and the proxy reads it directly, which it must, since a flat
 canonical=variant list cannot carry aliases.
 
+**Hostnames on the page that the map does not name.** `check` counts every
+absolute-URL host in the pages it probes. A host with five or more references
+that sits at or under a canonical's apex (the canonical minus one leading
+`www.`) is either an alias the file forgot, which would leave live production
+links in a preview, or a separate application on the client's domain: a login
+app, a docs site. `check` asks the host which one it is, with one bounded
+request each way (5 s, at most two same-host redirect hops, never followed off
+the host). It is **this site** if its root redirects to a hostname the map
+names, or if its `/wp-json/` index reports a `home` or `url` the map names.
+Then `check` refuses and tells you to add it as an alias. Anything else (another
+app, another WordPress, no answer) is treated as external: `check` prints a
+note saying so, or that it could not reach the host, and carries on.
+
+To skip that request and the note, list the host under the site's `external:`.
+Its links are left alone either way; `external:` only makes that explicit and
+offline. A host can't be both an alias and external, and the file is refused if
+it is listed as both:
+
+```yaml
+  - name: main
+    canonical: https://www.example.com
+    base:      https://acme.ddev.site
+    external:  [identity.example.com, docs.example.com]
+```
+
+`hostshift map --external-hosts` prints the list. The proxy reads this file
+too, and a CLI or proxy image released before this key rejects it as an unknown
+field. Add `external:` only once both are on a release that has it.
+
 ### Production-canonical — only for a pristine dump
 
 The same engine pointed further: set `canonical` to the live production

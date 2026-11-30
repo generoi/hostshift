@@ -49,6 +49,10 @@ type SiteFile struct {
 	Base      string   `yaml:"base"`
 	Aliases   []string `yaml:"aliases"`
 	Variant   string   `yaml:"variant"` // explicit override for the rare case
+	// External names hostnames under this site's domain that are *not* this
+	// WordPress — a login app, a docs site — so `ddev hostshift check` neither
+	// probes them nor asks for them to be aliased. Nothing is rewritten for them.
+	External []string `yaml:"external"`
 }
 
 // Flags are the CLI overrides. They win over every file (PLAN §5.3).
@@ -123,6 +127,10 @@ type Resolved struct {
 	// neither is.
 	DirectlyServed     []string
 	ExternalCanonicals []string
+
+	// External is every site's `external:` hostnames from hostshift.yaml: hosts
+	// the file declares are someone else's application, not this WordPress.
+	External []string
 }
 
 // Load resolves the map for a project directory.
@@ -198,11 +206,12 @@ func resolve(dir string, f Flags) (*Resolved, error) {
 	}
 
 	var (
-		sites   []origin.Site
-		up      = f.Upstream
-		source  string
-		layer   string
-		pattern = DefaultVariantPattern
+		sites    []origin.Site
+		up       = f.Upstream
+		source   string
+		layer    string
+		pattern  = DefaultVariantPattern
+		external []string
 	)
 
 	// Layer 1 of §5.3, and the only place the core knows DDEV exists: a project
@@ -237,6 +246,9 @@ func resolve(dir string, f Flags) (*Resolved, error) {
 		if sites, err = holdSide(sites, hf, f.Holds); err != nil {
 			return nil, err
 		}
+		if external, err = externalHosts(hf, sites); err != nil {
+			return nil, err
+		}
 	default:
 		if err := fileLayerOnly("the DDEV config"); err != nil {
 			return nil, err
@@ -266,7 +278,7 @@ func resolve(dir string, f Flags) (*Resolved, error) {
 			return nil, err
 		}
 	}
-	res := &Resolved{Map: m, Upstream: up, Source: source, Layer: layer}
+	res := &Resolved{Map: m, Upstream: up, Source: source, Layer: layer, External: external}
 
 	// A hostshift.yaml *replaces* the DDEV layer rather than merging with it:
 	// an explicit map is a statement about which hosts this project serves, and
@@ -507,6 +519,51 @@ func sitesFromFile(f *File, pattern, slug string) ([]origin.Site, error) {
 		sites = append(sites, origin.Site{Name: name, Canonical: canonical, Base: base, Aliases: aliases, Variant: variant})
 	}
 	return sites, nil
+}
+
+// externalHosts reads every site's `external:` list as hostnames, a bare host
+// or a URL whose host is taken. A host the map also names — any site's
+// canonical, base, alias or variant — is refused: it cannot be both this
+// WordPress and someone else's application, and which one wins would decide
+// whether its links are rewritten.
+func externalHosts(f *File, sites []origin.Site) ([]string, error) {
+	named := map[string]string{}
+	for _, s := range sites {
+		for _, o := range s.CanonicalSet() {
+			named[o.Host] = s.Name
+		}
+		if s.Variant.Host != "" {
+			named[s.Variant.Host] = s.Name
+		}
+	}
+	var out []string
+	for i, s := range f.Sites {
+		name := sites[i].Name
+		for _, raw := range s.External {
+			var (
+				h   string
+				err error
+			)
+			if strings.Contains(raw, "://") {
+				var o origin.Origin
+				if o, err = origin.Parse(raw); err == nil {
+					h = o.Host
+				}
+			} else {
+				h, err = origin.NormaliseHost(strings.TrimSpace(raw))
+			}
+			if err != nil || h == "" || strings.ContainsAny(h, "/ ") {
+				return nil, fmt.Errorf("site %q: external %q is not a hostname", name, raw)
+			}
+			if other, ok := named[h]; ok {
+				return nil, fmt.Errorf("site %q: external %q is also declared as a hostname of site %q — a host is either this site or external, not both", name, raw, other)
+			}
+			if !slices.Contains(out, h) {
+				out = append(out, h)
+			}
+		}
+	}
+	return out, nil
 }
 
 // holdSide makes each site's held origin its canonical (Flags.Holds), and the

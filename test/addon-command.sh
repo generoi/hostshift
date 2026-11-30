@@ -963,6 +963,32 @@ for a in "$@"; do
   [ "$prev" = "-D" ] && hdr="$a"
   prev="$a"
 done
+# A host under the canonical's apex that the map does not name is asked whether
+# it is this site. HS_CURL_RELATED answers per host, as space-separated
+# `host=mode`: `redirect:<url>` (its root redirects there), `wp:<home>` (its
+# /wp-json/ is a WordPress with that home), `app` (answers, is neither) or
+# `down` (nothing answers). A host not listed falls through to the general fake.
+for a in "$@"; do
+  case "$a" in https://*) url="$a" ;; esac
+done
+rhost="${url#https://}"; rhost="${rhost%%/*}"
+rmode=""
+for r in ${HS_CURL_RELATED:-}; do
+  case "$r" in "$rhost="*) rmode="${r#*=}" ;; esac
+done
+if [ -n "$rmode" ]; then
+  case "$rmode:$url" in
+    down:*) printf '000 '; exit 7 ;;
+    redirect:*/wp-json/) printf '<html>not here</html>' ;;
+    redirect:*) printf '301 %s' "${rmode#redirect:}" ;;
+    wp:*/wp-json/)
+      h="${rmode#wp:}"; h="${h//\//\\/}"
+      printf '{"name":"Acme","description":"","url":"%s","home":"%s","namespaces":["wp/v2"]}' "$h" "$h" ;;
+    *:*/wp-json/) printf '<html>login</html>' ;;
+    *) printf '200 ' ;;
+  esac
+  exit 0
+fi
 # Headers when asked for them, so a test can drive a redirect. HS_CURL_LOCATION
 # is served once, on the first call that asks for headers — hostshift's own
 # first probe does not, so keying this on the call number made it never fire and
@@ -1579,9 +1605,11 @@ apexleak='<link rel="canonical" href="https://acme.example/">
 <link rel="shortlink" href="https://acme.example/?p=1">
 <a href="https://acme.example/x">t</a>'
 out="$(cd "$wt" && HS_CURL_BODY="$apexleak" \
+  HS_CURL_RELATED="acme.example=wp:https://www.acme.example" \
   PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
 [ "$rc" = 2 ] && pass "an origin the map names nowhere is refused" \
   || fail "an origin the map names nowhere is refused" "exit $rc"
+contains "and the evidence is its /wp-json/ home" "WordPress whose home is https://www.acme.example" "$out"
 contains "and it is named with its count" "reference(s) to" "$out"
 contains "and the host it counted" "acme.example" "$out"
 contains "and the count is not attributed to one page" "across the pages probed" "$out"
@@ -1611,6 +1639,78 @@ out="$(cd "$wt" && HS_CURL_BODY="$third" \
 # "reference(s)", not "links": round 55 found six `<svg xmlns>` declarations
 # reported as links, and a namespace URI is not one a browser dereferences.
 contains "and it is still counted out loud" "reference(s) to fonts.googleapis.com" "$out"
+
+# Related is not the same as this site. A customer login app, a docs site or an
+# auction app on a subdomain of the client's own domain is ordinary, and lives
+# on another server. Refusing there blocked every unattended init after a db
+# pull, and the remedy — alias it — would proxy that app's links onto the local
+# site. So the host is asked: only evidence that it is this WordPress refuses.
+appbody='<a href="https://identity.acme.example/login">a</a>
+<a href="https://identity.acme.example/register">b</a>
+<a href="https://identity.acme.example/account">c</a>
+<a href="https://identity.acme.example/orders">d</a>
+<a href="https://identity.acme.example/logout">e</a>'
+out="$(cd "$wt" && HS_CURL_BODY="$appbody" HS_CURL_RELATED="identity.acme.example=app" \
+  PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 0 ] && pass "a separate app on a subdomain is a note, not a refusal" \
+  || fail "a separate app on a subdomain is a note, not a refusal" "exit $rc: $out"
+contains "and it says it checked and treated it as external" "so it is treated as external" "$out"
+contains "and it names the override" "external:" "$out"
+contains "and it still names the alias remedy if it is this site" "as an alias of the canonical" "$out"
+
+# ...and a different WordPress is still not this one.
+out="$(cd "$wt" && HS_CURL_BODY="$appbody" \
+  HS_CURL_RELATED="identity.acme.example=wp:https://www.elsewhere.example" \
+  PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 0 ] && pass "another WordPress on a subdomain is a note" \
+  || fail "another WordPress on a subdomain is a note" "exit $rc: $out"
+
+# ...and one that does not answer says so, rather than claiming it looked.
+out="$(cd "$wt" && HS_CURL_BODY="$appbody" HS_CURL_RELATED="identity.acme.example=down" \
+  PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 0 ] && pass "an unreachable related host is a note" \
+  || fail "an unreachable related host is a note" "exit $rc: $out"
+contains "and it says it could not reach it" "could not reach it; treated as external" "$out"
+
+# ...while a host whose root redirects to the canonical is this site, refused as
+# before.
+out="$(cd "$wt" && HS_CURL_BODY="$apexleak" \
+  HS_CURL_RELATED="acme.example=redirect:https://www.acme.example/" \
+  PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 2 ] && pass "a related host redirecting to the canonical is refused" \
+  || fail "a related host redirecting to the canonical is refused" "exit $rc"
+contains "and the evidence is the redirect" "redirects to https://www.acme.example/" "$out"
+contains "and the remedy is still an alias" "as an alias of the canonical" "$out"
+
+# ...and a host the file lists under `external:` is neither probed nor noted.
+printf 'sites:\n  - canonical: https://www.acme.example\n    variant: https://wt-a--acme.ddev.site\n    external: [identity.acme.example]\n' \
+  > "$wt/hostshift.yaml"
+(cd "$wt" && "$cmd" init --slug wt-a >/dev/null 2>&1) || true
+env_args="$(sed -n 's/^HOSTSHIFT_ARGS=//p' "$wt/.ddev/.env")"
+env_variants="$(sed -n 's/^HOSTSHIFT_VARIANTS=//p' "$wt/.ddev/.env")"
+env_web="$(sed -n 's/^HOSTSHIFT_WEB_HOSTS=//p' "$wt/.ddev/.env")"
+writefake
+: > "$HS_FAKE_DIR/curl-hosts"
+out="$(cd "$wt" && HS_CURL_BODY="$appbody" HS_CURL_RELATED="identity.acme.example=down" \
+  PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 0 ] && pass "a host listed under external: passes" \
+  || fail "a host listed under external: passes" "exit $rc: $out"
+case "$out" in
+  *"reference(s) to identity.acme.example"*) fail "and it is not noted" "$out" ;;
+  *) pass "and it is not noted" ;;
+esac
+if grep -q "identity.acme.example" "$HS_FAKE_DIR/curl-hosts" 2>/dev/null; then
+  fail "and it is not probed" "$(tr '\n' ' ' < "$HS_FAKE_DIR/curl-hosts")"
+else
+  pass "and it is not probed"
+fi
+printf 'sites:\n  - canonical: https://www.acme.example\n    variant: https://wt-a--acme.ddev.site\n' \
+  > "$wt/hostshift.yaml"
+(cd "$wt" && "$cmd" init --slug wt-a >/dev/null 2>&1) || true
+env_args="$(sed -n 's/^HOSTSHIFT_ARGS=//p' "$wt/.ddev/.env")"
+env_variants="$(sed -n 's/^HOSTSHIFT_VARIANTS=//p' "$wt/.ddev/.env")"
+env_web="$(sed -n 's/^HOSTSHIFT_WEB_HOSTS=//p' "$wt/.ddev/.env")"
+writefake
 
 # A page that 302s to wp-signup.php is WordPress saying it does not know the
 # hostname, and on a multisite that means nothing is previewable at all.
@@ -2106,6 +2206,7 @@ sib='<a href="https://shop.example.co.uk/1">a</a>
 <a href="https://shop.example.co.uk/4">d</a>
 <a href="https://shop.example.co.uk/5">e</a>'
 out="$(cd "$wt" && HS_CURL_BODY="$sib" \
+  HS_CURL_RELATED="shop.example.co.uk=redirect:https://example.co.uk/shop/" \
   PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
 [ "$rc" = 2 ] && pass "a real sibling under the apex is still refused" \
   || fail "a real sibling under the apex is still refused" "exit $rc"
@@ -2159,6 +2260,7 @@ sibleak='=== a line that used to split the record ===
 out="$(cd "$wt" && HS_CURL_BODY='<p>clean</p>' HS_CURL_BODY2="$sibleak" \
   HS_CURL_CODES="302 200 200" HS_CURL_STATE="$hs55n" \
   HS_CURL_LOCATION="https://wt-a--acme.ddev.site/fi/" \
+  HS_CURL_RELATED="media.acme.example=wp:https://www.acme.example" \
   PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
 [ "$rc" = 2 ] && pass "a leak on the page behind a redirect is found" \
   || fail "a leak on the page behind a redirect is found" "exit $rc"
@@ -2186,6 +2288,7 @@ for spelling in json pct refs; do
   for i in 1 2 3 4 5; do body="$body
 $esc"; done
   out="$(cd "$wt" && HS_CURL_BODY="$body" \
+    HS_CURL_RELATED="acme.example=wp:https://www.acme.example" \
     PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
   [ "$rc" = 2 ] && pass "a $spelling-escaped off-map origin is refused" \
     || fail "a $spelling-escaped off-map origin is refused" "exit $rc"
@@ -2244,6 +2347,7 @@ ccown='<a href="https://shop.acme.co.uk/1">a</a>
 <a href="https://shop.acme.co.uk/4">d</a>
 <a href="https://shop.acme.co.uk/5">e</a>'
 out="$(cd "$wt" && HS_CURL_BODY="$ccown" \
+  HS_CURL_RELATED="shop.acme.co.uk=redirect:https://www.acme.co.uk/shop/" \
   PATH="$fakedb:$fakecurl:$fakebin:$PATH" "$cmd" check --slug wt-a 2>&1)" && rc=0 || rc=$?
 [ "$rc" = 2 ] && pass "and a subdomain of the canonical's parent still is" \
   || fail "and a subdomain of the canonical's parent still is" "exit $rc"

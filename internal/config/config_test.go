@@ -443,3 +443,77 @@ func TestOwnHostnameIsNotReportedUncovered(t *testing.T) {
 		t.Errorf("Uncovered = %v, want just the undeclared hostname", res.Uncovered)
 	}
 }
+
+// TestExternalHosts: `external:` names hosts under the site's domain that are
+// another application. They are hostnames, not part of the map, and a host
+// cannot be both external and one the map names.
+func TestExternalHosts(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "hostshift.yaml", `
+sites:
+  - name: main
+    canonical: https://www.acme.example
+    base: https://acme.ddev.site
+    aliases: [https://acme.example]
+    external: [identity.acme.example, "https://Docs.acme.example/", identity.acme.example]
+`)
+	res, err := Load(dir, Flags{Slug: "wt-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(res.External, ","); got != "identity.acme.example,docs.acme.example" {
+		t.Errorf("External = %q, want both hosts, normalised and deduplicated", got)
+	}
+	for _, s := range res.Map.Sites {
+		for _, o := range s.CanonicalSet() {
+			if strings.HasPrefix(o.Host, "identity.") || strings.HasPrefix(o.Host, "docs.") {
+				t.Errorf("external host %q leaked into the map", o.Host)
+			}
+		}
+	}
+
+	cases := []struct{ name, yaml, want string }{
+		{
+			name: "also an alias",
+			yaml: `
+sites:
+  - {name: a, canonical: https://www.acme.example, base: https://a.ddev.site, aliases: [https://acme.example], external: [acme.example]}`,
+			want: "either this site or external",
+		},
+		{
+			name: "another site's canonical",
+			yaml: `
+sites:
+  - {name: a, canonical: https://www.acme.example, base: https://a.ddev.site, external: [shop.acme.example]}
+  - {name: b, canonical: https://shop.acme.example, base: https://b.ddev.site}`,
+			want: "either this site or external",
+		},
+		{
+			name: "not a hostname",
+			yaml: `
+sites:
+  - {name: a, canonical: https://www.acme.example, base: https://a.ddev.site, external: ["identity.acme.example/login"]}`,
+			want: "is not a hostname",
+		},
+		{
+			name: "misspelled key",
+			yaml: `
+sites:
+  - {name: a, canonical: https://www.acme.example, base: https://a.ddev.site, externals: [identity.acme.example]}`,
+			want: "externals",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "hostshift.yaml", c.yaml)
+			_, err := Load(dir, Flags{Slug: "wt-a"})
+			if err == nil {
+				t.Fatalf("Load accepted a config it must refuse")
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error is %q, want it to mention %q", err, c.want)
+			}
+		})
+	}
+}
