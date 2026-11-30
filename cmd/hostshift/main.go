@@ -669,6 +669,8 @@ func cmdMap(args []string) (int, error) {
 	canon := fs.Bool("canonical-hosts", false, "emit every canonical-side hostname, aliases included, one per line")
 	ext := fs.Bool("external-canonical-hosts", false,
 		"emit the canonical hostnames that are not this project's own, one per line")
+	external := fs.Bool("external-hosts", false,
+		"emit the hostnames hostshift.yaml declares `external:`, one per line")
 	if describe(fs, args, "print the resolved map, and where it came from") {
 		return exitOK, nil
 	}
@@ -705,6 +707,14 @@ func cmdMap(args []string) (int, error) {
 	// two do not drift.
 	if *ext {
 		for _, h := range res.ExternalCanonicals {
+			fmt.Println(h)
+		}
+		return exitOK, nil
+	}
+	// Hosts under the site's domain that are someone else's application. The
+	// add-on's `check` skips them instead of probing whether they are this site.
+	if *external {
+		for _, h := range res.External {
 			fmt.Println(h)
 		}
 		return exitOK, nil

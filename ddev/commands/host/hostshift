@@ -2702,10 +2702,87 @@ $extra_body"
     others="$(printf '%s' "$probe_body" | hostshift origins 2>/dev/null || true)"
     known_hosts=",$(printf '%s,%s,%s,' "$canon_list" "$variants" "${DDEV_HOSTNAME:-}" \
       | tr -s ',' ','),"
+    # What hostshift.yaml says outright. `external:` hosts are someone else's
+    # application and are skipped without a probe or a note. The file's whole
+    # canonical side — aliases included, which a `--holds` flat map leaves out
+    # of $canon_list — is what a probe below may find a host redirecting to.
+    # From the file itself, not "${map_args[@]}": under --holds those are
+    # --from/--to, which carry neither. An older CLI without --external-hosts
+    # prints nothing here, and every related host is then probed as before.
+    external_hosts=","
+    site_hosts="$known_hosts"
+    if [ -f hostshift.yaml ]; then
+      external_hosts=",$(hostshift map --slug "$slug" --external-hosts 2>/dev/null \
+        | paste -sd, - || true),"
+      site_hosts="$site_hosts$(hostshift map --slug "$slug" --canonical-hosts 2>/dev/null \
+        | paste -sd, - || true),"
+    fi
+
+    # hs_probe_related asks a related host whether it is this WordPress, with
+    # one cheap look each way: does its root redirect to a hostname this map
+    # names, and does its /wp-json/ index report a home or url this map names.
+    # Sets hs_verdict to "site" (with hs_evidence), "unreachable" or "external".
+    #
+    # This is an outbound request to the live host, from this machine — the
+    # thing hs_fetch_local refuses to do by following redirects. It is bounded
+    # instead: two requests plus at most two same-host redirect hops, 5 s each,
+    # GETs only, and never followed onto another host. The redirect target is
+    # read from curl's `redirect_url`, not fetched.
+    #
+    # Why ask at all: a host under the canonical's apex is not necessarily this
+    # site. A customer login app, a docs site or an auction app on another
+    # server is the ordinary case, and the alias remedy below is actively wrong
+    # for it — it rewrites the links to that app onto the local site.
+    hs_probe_related() {
+      hs_verdict="external"; hs_evidence=""
+      _purl="https://$1/"; _phop=0
+      while :; do
+        _rc=0
+        _pout="$(curl -sk --noproxy '*' --connect-timeout 3 --max-time 5 \
+          -o /dev/null -w '%{http_code} %{redirect_url}' "$_purl" 2>/dev/null)" || _rc=$?
+        _pout="$(printf '%s\n' "$_pout" | sed -n '$p')"
+        _pcode="${_pout%% *}"
+        _ploc=""
+        case "$_pout" in *" "*) _ploc="${_pout#* }" ;; esac
+        if [ "$_rc" != 0 ] || [ "$_pcode" = 000 ] || [ -z "$_pcode" ]; then
+          # The root, not a later hop: a host that answered once is reachable.
+          if [ "$_phop" = 0 ]; then hs_verdict="unreachable"; return 0; fi
+          break
+        fi
+        case "$_pcode" in 30*) ;; *) break ;; esac
+        [ -n "$_ploc" ] || break
+        _plh="${_ploc#*://}"; _plh="${_plh%%/*}"; _plh="${_plh%%:*}"
+        case "$site_hosts" in
+          *",$_plh,"*)
+            hs_verdict="site"
+            hs_evidence="https://$1/ redirects to $_ploc"
+            return 0 ;;
+        esac
+        # Same host, another path (`/` to `/en/`): follow, a little.
+        [ "$_plh" = "$1" ] && [ "$_phop" -lt 2 ] || break
+        _phop=$((_phop + 1))
+        _purl="$_ploc"
+      done
+      _pjson="$(curl -sk --noproxy '*' --connect-timeout 3 --max-time 5 \
+        "https://$1/wp-json/" 2>/dev/null || true)"
+      for _pv in $(printf '%s' "$_pjson" \
+          | grep -oE '"(home|url)"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null \
+          | sed -e 's/^[^:]*:[[:space:]]*"//' -e 's/"$//' -e 's|\\/|/|g' || true); do
+        _pvh="${_pv#*://}"; _pvh="${_pvh%%/*}"; _pvh="${_pvh%%:*}"
+        case "$site_hosts" in
+          *",$_pvh,"*)
+            hs_verdict="site"
+            hs_evidence="https://$1/wp-json/ is a WordPress whose home is $_pv"
+            return 0 ;;
+        esac
+      done
+    }
+
     while read -r cnt host; do
       [ -n "${host:-}" ] || continue
       [ "${cnt:-0}" -ge 5 ] 2>/dev/null || continue
       case "$known_hosts" in *",$host,"*) continue ;; esac
+      case "$external_hosts" in *",$host,"*) continue ;; esac
       case "$host" in
         localhost|*.localhost|*.test|127.*|*.ddev.site) continue ;;
       esac
@@ -2739,18 +2816,47 @@ $extra_body"
         [ "$host" = "$apex" ] && related=1 && break
         case "$host" in *".$apex") related=1; break ;; esac
       done
+      # Related is not the same as this site, so ask the host before refusing.
+      # Only evidence that it *is* this WordPress keeps the refusal; anything
+      # else — another app, another WordPress, no answer — is a note. Refusing
+      # on a separate app blocked every unattended `init` after a db pull, and
+      # its remedy proxied that app's links onto the local site.
       if [ -n "$related" ]; then
-        echo "hostshift: refusing to call this healthy — $cnt reference(s) to" >&2
-        echo "  $host across the pages probed, first seen on" >&2
-        echo "  $(hs_page_carrying "$host")," >&2
-        echo "  which this map does not name and which is at or under the same" >&2
-        echo "  site as a hostname it does ($apex). They are not rewritten, so" >&2
-        echo "  they are live production links in a preview." >&2
-        echo "  Counted across:" >&2
-        for pu in ${probe_urls:-}; do echo "    $pu" >&2; done
-        echo "  Add $host to hostshift.yaml — as an alias of the canonical it" >&2
-        echo "  belongs to — and \`ddev hostshift init && ddev restart\`." >&2
-        exit 2
+        hs_probe_related "$host"
+        if [ "$hs_verdict" = site ]; then
+          echo "hostshift: refusing to call this healthy — $cnt reference(s) to" >&2
+          echo "  $host across the pages probed, first seen on" >&2
+          echo "  $(hs_page_carrying "$host")," >&2
+          echo "  which this map does not name and which is at or under the same" >&2
+          echo "  site as a hostname it does ($apex). They are not rewritten, so" >&2
+          echo "  they are live production links in a preview." >&2
+          echo "  It is this site: $hs_evidence." >&2
+          echo "  Counted across:" >&2
+          for pu in ${probe_urls:-}; do echo "    $pu" >&2; done
+          echo "  Add $host to hostshift.yaml — as an alias of the canonical it" >&2
+          echo "  belongs to — and \`ddev hostshift init && ddev restart\`." >&2
+          case "$hs_evidence" in
+            *" redirects to "*)
+              echo "  If it is a separate application that only redirects here," >&2
+              echo "  list it under the site's \`external:\` instead." >&2 ;;
+          esac
+          exit 2
+        fi
+        if [ "$hs_verdict" = unreachable ]; then
+          why="could not reach it; treated as external"
+        else
+          why="it neither redirects to this site nor serves this WordPress's"
+          why="$why /wp-json/, so it is treated as external"
+        fi
+        echo "hostshift: note: $cnt reference(s) to $host across the pages" >&2
+        echo "  probed, first seen on $(hs_page_carrying "$host")." >&2
+        echo "  It is under the same site as $apex and this map does not name it," >&2
+        echo "  so it was checked: $why — its links" >&2
+        echo "  are left alone. If it is in fact this site, add it to" >&2
+        echo "  hostshift.yaml as an alias of the canonical it belongs to and" >&2
+        echo "  \`ddev hostshift init && ddev restart\`. If it is another" >&2
+        echo "  application, list it under the site's \`external:\` to skip this." >&2
+        continue
       fi
       echo "hostshift: note: $(hs_page_carrying "$host")" >&2
       echo "  carries $cnt reference(s) to $host, which this map does not name" >&2
