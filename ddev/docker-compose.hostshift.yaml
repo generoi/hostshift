@@ -104,10 +104,16 @@ services:
       VIRTUAL_HOST: ${HOSTSHIFT_VARIANTS:-}
       # external:internal. hostshift listens plain on 8080 and never terminates
       # TLS; DDEV's router does that, as it does for `web`.
-      HTTP_EXPOSE: 80:8080
-      HTTPS_EXPOSE: 443:8080
+      # The second pair on each is Mailpit: a variant hostname is routed here and
+      # not to web, so `<variant>:8026` is passed through to web's, as a test
+      # reading mail from its own base URL expects. An image older than the
+      # variable ignores it and the port answers 502.
+      HTTP_EXPOSE: 80:8080,${DDEV_MAILPIT_PORT:-8025}:8025
+      HTTPS_EXPOSE: 443:8080,${DDEV_MAILPIT_HTTPS_PORT:-8026}:8025
+      HOSTSHIFT_PASSTHROUGH: 0.0.0.0:8025=http://ddev-${DDEV_SITENAME}-web:8025
     expose:
       - "8080"
+      - "8025"
     volumes:
       # Read-only, and only for hostshift.yaml and .ddev/config.yaml — the two
       # files §5.3's config layering reads.

@@ -207,6 +207,10 @@ serves the worktree and `https://acme.ddev.site` goes on serving the parent.
   service's `VIRTUAL_HOST` into the mkcert SAN list too — verified on v1.25.2
   with no hostshift config file on disk. Everything not named there keeps going
   to `web`, so the canonical site stays reachable alongside the variant.
+- **Mailpit.** `https://wt-a--acme.ddev.site:8026` is the worktree's own
+  Mailpit, passed through unrewritten, so a test that reads mail from its base
+  URL works on a variant. It needs both the add-on and an image that knows
+  `HOSTSHIFT_PASSTHROUGH`.
 - **Multiple hostnames.** A multisite needs nothing extra. If the parent
   declares `additional_hostnames`, `init` derives a variant for each one.
 - **Keeping the two projects apart.** `HOSTSHIFT_WEB_HOSTS` narrows `web` back

@@ -554,6 +554,19 @@ func cmdProxy(args []string) (int, error) {
 	// No daemonising: run in the foreground and let DDEV or a supervisor own the
 	// lifecycle. SIGTERM drains (PLAN §5.8).
 	srv := &http.Server{Addr: *listen, Handler: p.Handler()}
+	side, err := newPassthrough(os.Getenv(passthroughEnv))
+	if err != nil {
+		return exitConfig, err
+	}
+	if side != nil {
+		ln, err := net.Listen("tcp", side.Addr)
+		if err != nil {
+			return exitRuntime, err
+		}
+		fmt.Fprintf(os.Stderr, "hostshift: passing through %s\n", os.Getenv(passthroughEnv))
+		go side.Serve(ln)
+		defer side.Close()
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
