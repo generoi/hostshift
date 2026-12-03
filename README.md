@@ -207,6 +207,13 @@ serves the worktree and `https://acme.ddev.site` goes on serving the parent.
   service's `VIRTUAL_HOST` into the mkcert SAN list too — verified on v1.25.2
   with no hostshift config file on disk. Everything not named there keeps going
   to `web`, so the canonical site stays reachable alongside the variant.
+- **Mailpit.** `https://wt-a--acme.ddev.site:8026` is the worktree's own
+  Mailpit, so a test that reads mail from its base URL works on a variant. The
+  variants route to the proxy on 80 and 443 only, so `init` writes
+  `.ddev/traefik/config/hostshift-mailpit.yaml`, which DDEV merges into the
+  project's router config and which sends the Mailpit ports to `web`. The proxy
+  is not involved. After updating the add-on, run `ddev hostshift init` once (a
+  worktree's pre-start hook does it on the next start).
 - **Multiple hostnames.** A multisite needs nothing extra. If the parent
   declares `additional_hostnames`, `init` derives a variant for each one.
 - **Keeping the two projects apart.** `HOSTSHIFT_WEB_HOSTS` narrows `web` back

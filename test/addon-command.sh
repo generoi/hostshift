@@ -2739,6 +2739,29 @@ contains "it works from a subdirectory" "HOSTSHIFT_VARIANTS=wt-a--acme.ddev.site
 
 echo
 
+echo "== mailpit on the variants"
+
+mp=".ddev/traefik/config/hostshift-mailpit.yaml"
+mailpit_init() {
+  (cd "$wt" && DDEV_SITENAME=acme-wt DDEV_MAILPIT_HTTP_PORT=8025 DDEV_MAILPIT_HTTPS_PORT=8026 \
+    "$cmd" init --slug wt-a "$@" >/dev/null 2>&1 || true)
+}
+mailpit_init --dry-run
+[ ! -e "$wt/$mp" ] && pass "--dry-run writes no router file" || fail "--dry-run writes no router file" "$mp exists"
+mailpit_init
+router="$(cat "$wt/$mp" 2>/dev/null || true)"
+contains "the https port is routed" "- http-8026" "$router"
+contains "the http port is routed" "- http-8025" "$router"
+contains "every variant is matched" 'rule: Host(`wt-a--acme.ddev.site`) || Host(`wt-a--nat.acme.ddev.site`)' "$router"
+contains "to DDEV's own mailpit service" "service: acme-wt-web-8025" "$router"
+# DDEV deletes a signed file in this directory that no add-on installed.
+case "$router" in *"#ddev-generated"*) fail "the router file is not signed as DDEV's" "$router" ;;
+  *) pass "the router file is not signed as DDEV's" ;; esac
+rm -f "$wt/$mp"
+(cd "$wt" && "$cmd" init --slug wt-a >/dev/null 2>&1 || true)
+[ ! -e "$wt/$mp" ] && pass "without DDEV's ports nothing is written" || fail "without DDEV's ports nothing is written" "$mp exists"
+
+echo
 echo "== copy-db --dry-run writes nothing"
 
 # copy-db is the one destructive subcommand, and it exits before the file's only
