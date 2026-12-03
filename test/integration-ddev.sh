@@ -210,6 +210,11 @@ contains "the worktree's own hostname still serves the worktree" "PROJECT=worktr
 # Mailpit rides web's VIRTUAL_HOST, which the add-on narrows.
 code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 https://${tag}-wt-a.ddev.site:8026/ 2>/dev/null || true)"
 [ "$code" = "200" ] && pass "mailpit still routes" || fail "mailpit still routes" "http $code"
+# The variant goes to hostshift, not web, so its Mailpit ports are separate routes.
+code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 https://wt-a--${tag}.ddev.site:8026/api/v1/info 2>/dev/null || true)"
+[ "$code" = "200" ] && pass "mailpit routes on the variant" || fail "mailpit routes on the variant" "http $code"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 http://wt-a--${tag}.ddev.site:8025/api/v1/info 2>/dev/null || true)"
+[ "$code" = "200" ] && pass "mailpit routes on the variant over http" || fail "mailpit routes on the variant over http" "http $code"
 
 out="$(cd "$wt" && ddev hostshift check 2>&1)" && pass "check passes a live worktree" \
   || fail "check passes a live worktree" "$out"

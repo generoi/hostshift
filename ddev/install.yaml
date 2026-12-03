@@ -296,6 +296,8 @@ removal_actions:
     # Paths relative to .ddev/, which is the cwd DDEV runs these actions in —
     # documented at post_install_actions above, and got wrong here, which made
     # this whole list dead on every removal. `..` is the project root.
+    # Ours alone, and it routes hostnames nothing serves once the add-on is gone.
+    rm -f traefik/config/hostshift-mailpit.yaml
     left=""
     [ -f docker-compose.hostshift-loopback.yaml ] && left="$left
       .ddev/docker-compose.hostshift-loopback.yaml — pins production hostnames to 127.0.0.1 in web"

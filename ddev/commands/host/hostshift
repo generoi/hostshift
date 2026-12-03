@@ -2048,7 +2048,7 @@ hostshift: listening on"*) logs_has_banner=1 ;;
         stale=""
         for f in .ddev/traefik/config/*.yaml; do
           [ -f "$f" ] || continue
-          case "$(basename "$f" .yaml)" in "$name") ;; *) stale="${stale:+$stale }$f" ;; esac
+          case "$(basename "$f" .yaml)" in "$name"|hostshift-mailpit) ;; *) stale="${stale:+$stale }$f" ;; esac
         done
         if [ -n "$stale" ]; then
           echo "  This project carries router config for a name it no longer has:" >&2
@@ -3097,6 +3097,47 @@ cp -p .ddev/.env "$tmp"
 mv "$tmp" .ddev/.env
 
 echo "hostshift: wrote .ddev/.env" >&2
+
+# Mailpit on the variants. They are on the hostshift service's VIRTUAL_HOST,
+# which exposes 80 and 443 only, so `<variant>:8026` matched no router and
+# answered 404. DDEV merges every other .yaml in .ddev/traefik/config/ into the
+# project's router config, so two routers send those ports to web's Mailpit,
+# Host unchanged.
+#
+# The service is DDEV's own, not a URL of ours: where DDEV chooses not to route
+# Mailpit (hardened images, Let's Encrypt) it does not define it, and these
+# routers then go nowhere instead of publishing the mail.
+#
+# No #ddev-generated: DDEV deletes a signed file here that no add-on installed.
+# The ports are DDEV's to say, so without them (run by hand) nothing is written.
+mailpit=.ddev/traefik/config/hostshift-mailpit.yaml
+http_port="${DDEV_MAILPIT_HTTP_PORT:-${DDEV_MAILPIT_PORT:-}}"
+https_port="${DDEV_MAILPIT_HTTPS_PORT:-}"
+if [ -z "$variants" ]; then
+  rm -f "$mailpit"
+elif [ -n "${DDEV_SITENAME:-}" ] && [ -n "$http_port" ] && [ -n "$https_port" ]; then
+  rule="$(printf '%s' "$variants" | tr ', ' '\n\n' \
+    | awk 'NF { printf "%sHost(`%s`)", (n++ ? " || " : ""), $0 }')"
+  mkdir -p "${mailpit%/*}"
+  cat > "$mailpit" <<YAML
+#ddev-silent-no-warn
+# Written by \`ddev hostshift init\`: Mailpit on this checkout's variant hostnames.
+http:
+  routers:
+    ${DDEV_SITENAME}-hostshift-mailpit-http:
+      entrypoints:
+        - http-${http_port}
+      rule: ${rule}
+      service: ${DDEV_SITENAME}-web-8025
+      tls: false
+    ${DDEV_SITENAME}-hostshift-mailpit-https:
+      entrypoints:
+        - http-${https_port}
+      rule: ${rule}
+      service: ${DDEV_SITENAME}-web-8025
+      tls: true
+YAML
+fi
 hostshift map --slug "$slug" "${map_args[@]+"${map_args[@]}"}" >&2
 
 # And pick it up. init always leaves the project stale — that is what it is for —
