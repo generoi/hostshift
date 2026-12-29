@@ -99,6 +99,14 @@ hooks:
   pre-start:
     - exec-host: |
         if [ -f .git ] && grep -q '/worktrees/' .git 2>/dev/null; then
+          # The project's own .env is gitignored, so a new worktree has none and
+          # the application is missing its keys. Copied once from the parent and
+          # never again: after that it's the worktree's to change. Only where git
+          # ignores it, so credentials never turn up as a file to commit.
+          parent="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+          if [ ! -e .env ] && [ -f "$parent/.env" ] && git check-ignore -q .env; then
+            cp -p "$parent/.env" .env && echo "hostshift: copied .env from $parent"
+          fi
           # `-r`, not `2>/dev/null` on the grep. Suppressing the error conflates
           # "no HOSTSHIFT_ line" with "cannot read the file" — the exact
           # distinction the command rejects `grep -qs` for. Unreadable means
