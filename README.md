@@ -135,7 +135,8 @@ A local clone still works if you are developing the add-on itself:
 
 Then `ddev start`. A worktree configures itself: a pre-start hook derives
 `.ddev/.env` before compose reads it, so there is nothing to run and nothing to
-remember. It writes exactly one file and prints the map it resolved.
+remember. It prints the map it resolved. It also copies the parent checkout's
+`.env` if the worktree has none and git ignores it.
 
 `ddev hostshift init` still exists and is still the way to *change* that —
 `--slug`, or re-deriving after a branch rename. It writes the same file and then
@@ -427,9 +428,10 @@ services:
 Read-only is deliberate: an upload made in the worktree then writes its row to
 the shared database while the file goes nowhere.
 
-**The worktree also needs any gitignored config the parent has** — `.env` most
-often, since a plugin reading a missing key fatals the same way. `cp
-../acme/.env .` if there is one; not every site has one.
+**The worktree also needs any gitignored config the parent has**, since a plugin
+reading a missing key fatals the same way. The pre-start hook copies `.env` on
+the first start, and never touches it after that: a key added to the parent's
+later has to be added here too. Copy any other such file yourself.
 
 Every DDEV container is already on `ddev_default`, so the parent's database
 container resolves by name with nothing else configured. Note that a shared

@@ -3097,6 +3097,26 @@ else
   pass "the pre-start hook writes nothing in the parent"
 fi
 
+# The application's own .env is gitignored, so a new worktree starts without it.
+printf 'KEY=parent\n' > "$ex/.env"
+(cd "$exw" && bash -c "$prehook") >/dev/null 2>&1 || true
+[ -e "$exw/.env" ] && fail "a .env git doesn't ignore is not copied" "it was" \
+  || pass "a .env git doesn't ignore is not copied"
+echo .env >> "$(git -C "$ex" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+out="$(cd "$exw" && bash -c "$prehook" 2>&1)" || true
+grep -qs '^KEY=parent$' "$exw/.env" && pass "the pre-start hook copies the parent's .env" \
+  || fail "the pre-start hook copies the parent's .env" "$out"
+case "$out" in
+  *KEY=*) fail "and doesn't print what's in it" "$out" ;;
+  *"copied .env from"*) pass "and says so without printing what's in it" ;;
+  *) fail "and says so" "$out" ;;
+esac
+printf 'KEY=worktree\n' > "$exw/.env"
+(cd "$exw" && bash -c "$prehook") >/dev/null 2>&1 || true
+grep -q '^KEY=worktree$' "$exw/.env" && pass "and never overwrites the worktree's own" \
+  || fail "and never overwrites the worktree's own" "it did"
+rm -f "$ex/.env" "$exw/.env"
+
 # The temp file init writes must not be one DDEV will later hand to compose.
 # EnvFiles() globs .ddev/.env.* and passes each as a *later* --env-file, so a
 # leftover would outrank the file it was written to replace.
